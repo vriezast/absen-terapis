@@ -48,7 +48,7 @@
 
   <script>
     // GANTI URL DI BAWAH DENGAN URL WEB APP (/exec) GOOGLE APPS SCRIPT MAS BUDI
-    const GAS_WEB_APP_URL = 'https://script.google.com/macros/s/MASUKKAN_ID_DEPLOYMENT_ANDA/exec';
+    const GAS_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbzLZW_0QvPUbXgYi9XUtyHzddL_tfkbUW4Vvb9IKf2WlBUPHp8LAU-IxYlfeHzFihlU/exec';
     const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
 
     let labeledDescriptors = [];
@@ -86,7 +86,7 @@
 
     async function inisialisasi() {
       try {
-        if (!GAS_WEB_APP_URL || GAS_WEB_APP_URL.indexOf('MASUKKAN_ID_DEPLOYMENT_ANDA') !== -1) {
+        if (!GAS_WEB_APP_URL || GAS_WEB_APP_URL.indexOf('AKfycbzLZW_0QvPUbXgYi9XUtyHzddL_tfkbUW4Vvb9IKf2WlBUPHp8LAU-IxYlfeHzFihlU') !== -1) {
           setStatus('Isi dulu GAS_WEB_APP_URL dengan link /exec Web App Apps Script.', 'err');
           return;
         }
