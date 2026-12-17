@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Absensi Scan Wajah Live - Bintang Pijat Tradisional</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen p-3 sm:p-4">
+  <div class="max-w-xl mx-auto space-y-3 sm:space-y-4">
+    <div class="bg-white rounded-2xl shadow-sm p-4 border border-slate-200">
+      <h1 class="text-base sm:text-lg font-bold text-emerald-800">Absensi Scan Wajah Terapis</h1>
+      <p class="text-xs text-slate-500">Bintang Pijat Tradisional • Live Kamera Mandiri tanpa menyimpan foto absensi</p>
+      <div id="statusSistem" class="mt-3 text-xs px-3 py-2 rounded-lg bg-amber-50 text-amber-800 border border-amber-200">
+        Menyiapkan model wajah & data terapis aktif...
+      </div>
+    </div>
+
+    <div class="bg-white rounded-2xl shadow-sm p-4 border border-slate-200 space-y-3">
+      <div class="relative w-full aspect-[4/3] bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center">
+        <video id="videoKamera" autoplay muted playsinline class="w-full h-full object-cover scale-x-[-1]"></video>
+        <canvas id="canvasOverlay" class="absolute inset-0 w-full h-full scale-x-[-1] pointer-events-none"></canvas>
+      </div>
+
+      <div class="flex gap-2">
+        <button id="btnMulaiScan" type="button" onclick="mulaiKamera()" disabled
+          class="flex-1 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white font-semibold py-2.5 px-4 rounded-xl text-sm cursor-pointer">
+          Mulai Kamera Live
+        </button>
+        <button id="btnStopScan" type="button" onclick="hentikanKamera()"
+          class="bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold py-2.5 px-4 rounded-xl text-sm cursor-pointer">
+          Stop
+        </button>
+      </div>
+
+      <div id="hasilScan" class="text-xs sm:text-sm font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3">
+        Menunggu pemindaian wajah...
+      </div>
+    </div>
+
+    <div class="bg-white rounded-2xl shadow-sm p-4 border border-slate-200 text-xs space-y-1.5">
+      <div class="font-semibold text-slate-700">Terapis Aktif Termuat:</div>
+      <div id="daftarReferensi" class="text-slate-600">Memuat...</div>
+      <div id="catatanFotoGagal" class="text-amber-700 hidden"></div>
+    </div>
+  </div>
+
+  <script>
+    // GANTI URL DI BAWAH DENGAN URL WEB APP (/exec) GOOGLE APPS SCRIPT MAS BUDI
+    const GAS_WEB_APP_URL = 'https://script.google.com/macros/s/MASUKKAN_ID_DEPLOYMENT_ANDA/exec';
+    const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
+
+    let labeledDescriptors = [];
+    let streamAktif = null;
+    let scanTimer = null;
+    let sedangProsesKirim = false;
+    let lastMatchedId = '';
+    let matchStreak = 0;
+    let cooldownIds = {};
+
+    function setStatus(msg, tipe) {
+      if (!tipe) tipe = 'info';
+      const el = document.getElementById('statusSistem');
+      const map = {
+        info: 'bg-amber-50 text-amber-800 border-amber-200',
+        ok: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        err: 'bg-red-50 text-red-800 border-red-200'
+      };
+      el.className = 'mt-3 text-xs px-3 py-2 rounded-lg border ' + (map[tipe] || map.info);
+      el.textContent = msg;
+    }
+
+    function setHasil(msg) {
+      document.getElementById('hasilScan').textContent = msg;
+    }
+
+    async function panggilApiGas(payloadObj) {
+      const resp = await fetch(GAS_WEB_APP_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payloadObj)
+      });
+      return await resp.json();
+    }
+
+    async function inisialisasi() {
+      try {
+        if (!GAS_WEB_APP_URL || GAS_WEB_APP_URL.indexOf('MASUKKAN_ID_DEPLOYMENT_ANDA') !== -1) {
+          setStatus('Isi dulu GAS_WEB_APP_URL dengan link /exec Web App Apps Script.', 'err');
+          return;
+        }
+
+        await Promise.all([
+          faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+          faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+          faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+        ]);
+
+        const res = await panggilApiGas({ action: 'getTerapisAbsen' });
+        if (!res || !res.ok) {
+          setStatus('Gagal ambil data terapis: ' + (res && res.message ? res.message : 'Respon tidak valid'), 'err');
+          return;
+        }
+
+        await bangunReferensiWajah(res.data || []);
+      } catch (e) {
+        setStatus('Gagal inisialisasi: ' + (e && e.message ? e.message : e), 'err');
+      }
+    }
+
+    async function bangunReferensiWajah(terapisList) {
+      const refEl = document.getElementById('daftarReferensi');
+      const gagalEl = document.getElementById('catatanFotoGagal');
+      const descriptors = [];
+      const namaBerhasil = [];
+      const namaGagal = [];
+
+      for (let i = 0; i < terapisList.length; i++) {
+        const t = terapisList[i];
+        if (!t || !t.fotoUrl) {
+          if (t && t.namaTerapis) namaGagal.push(t.namaTerapis + ' (foto kosong)');
+          continue;
+        }
+
+        try {
+          const img = await loadImageCrossOrigin(t.fotoUrl);
+          const detection = await faceapi
+            .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions())
+            .withFaceLandmarks()
+            .withFaceDescriptor();
+
+          if (detection) {
+            const labelPayload = JSON.stringify({
+              idTerapis: t.idTerapis,
+              namaTerapis: t.namaTerapis
+            });
+            descriptors.push(new faceapi.LabeledFaceDescriptors(labelPayload, [detection.descriptor]));
+            namaBerhasil.push(t.namaTerapis + ' (' + t.idTerapis + ')');
+          } else {
+            namaGagal.push(t.namaTerapis + ' (wajah tidak terdeteksi di foto)');
+          }
+        } catch (err) {
+          namaGagal.push(t.namaTerapis + ' (gagal muat foto)');
+        }
+      }
+
+      labeledDescriptors = descriptors;
+      refEl.textContent = namaBerhasil.length
+        ? namaBerhasil.join(' • ')
+        : 'Tidak ada foto wajah terapis yang berhasil diproses.';
+
+      if (namaGagal.length) {
+        gagalEl.textContent = 'Perlu dicek: ' + namaGagal.join(', ');
+        gagalEl.classList.remove('hidden');
+      } else {
+        gagalEl.classList.add('hidden');
+      }
+
+      document.getElementById('btnMulaiScan').disabled = false;
+      setStatus(
+        namaBerhasil.length
+          ? 'Siap! ' + namaBerhasil.length + ' wajah terapis aktif siap dicocokkan.'
+          : 'Model siap, namun belum ada descriptor wajah dari Foto_Profil.',
+        namaBerhasil.length ? 'ok' : 'info'
+      );
+    }
+
+    function loadImageCrossOrigin(url) {
+      return new Promise(function(resolve, reject) {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = function() { resolve(img); };
+        img.onerror = function() { reject(new Error('Gagal memuat gambar')); };
+        img.src = url;
+      });
+    }
+
+    async function mulaiKamera() {
+      try {
+        hentikanKamera();
+        streamAktif = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+
+        const video = document.getElementById('videoKamera');
+        video.srcObject = streamAktif;
+        await video.play();
+
+        setStatus('Kamera live aktif. Arahkan wajah terapis ke kamera...', 'ok');
+        setHasil('Memindai wajah...');
+        scanTimer = setInterval(prosesFrameScan, 500);
+      } catch (e) {
+        var detail = (e && (e.name || e.message)) ? (e.name ? e.name + ': ' + e.message : e.message) : String(e);
+        setStatus('Kamera gagal dibuka (' + detail + ').', 'err');
+      }
+    }
+
+    function hentikanKamera() {
+      if (scanTimer) {
+        clearInterval(scanTimer);
+        scanTimer = null;
+      }
+      if (streamAktif) {
+        streamAktif.getTracks().forEach(function(track) { track.stop(); });
+        streamAktif = null;
+      }
+      const canvas = document.getElementById('canvasOverlay');
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    }
+
+    async function prosesFrameScan() {
+      if (sedangProsesKirim || !labeledDescriptors.length) return;
+      const video = document.getElementById('videoKamera');
+      if (video.readyState !== 4) return;
+
+      const detection = await faceapi
+        .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
+        .withFaceLandmarks()
+        .withFaceDescriptor();
+
+      const canvas = document.getElementById('canvasOverlay');
+      const dims = faceapi.matchDimensions(canvas, { width: video.videoWidth, height: video.videoHeight }, true);
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      if (!detection) {
+        matchStreak = 0;
+        lastMatchedId = '';
+        return;
+      }
+
+      const resized = faceapi.resizeResults(detection, dims);
+      faceapi.draw.drawDetections(canvas, resized);
+
+      const matcher = new faceapi.FaceMatcher(labeledDescriptors, 0.52);
+      const best = matcher.findBestMatch(detection.descriptor);
+
+      if (best && best.label !== 'unknown') {
+        const info = JSON.parse(best.label);
+        if (cooldownIds[info.idTerapis]) return;
+
+        if (info.idTerapis === lastMatchedId) {
+          matchStreak++;
+        } else {
+          lastMatchedId = info.idTerapis;
+          matchStreak = 1;
+        }
+
+        setHasil(
+          'Terdeteksi: ' + info.namaTerapis + ' (jarak ' + best.distance.toFixed(2) + ') — konfirmasi ' + matchStreak + '/2'
+        );
+
+        if (matchStreak >= 2) {
+          sedangProsesKirim = true;
+          matchStreak = 0;
+          kirimAbsensiKeServer(info);
+        }
+      } else {
+        matchStreak = 0;
+        lastMatchedId = '';
+        setHasil('Wajah belum cocok dengan terapis aktif.');
+      }
+    }
+
+    async function kirimAbsensiKeServer(info) {
+      setHasil('Mencatat absensi ' + info.namaTerapis + '...');
+      try {
+        const res = await panggilApiGas({
+          action: 'catatAbsensi',
+          idTerapis: info.idTerapis,
+          namaTerapis: info.namaTerapis,
+          metode: 'Scan Wajah Live'
+        });
+        sedangProsesKirim = false;
+        setHasil(res && res.message ? res.message : 'Absensi tercatat.');
+        cooldownIds[info.idTerapis] = true;
+        lastMatchedId = '';
+        setTimeout(function() {
+          delete cooldownIds[info.idTerapis];
+        }, 6000);
+      } catch (err) {
+        sedangProsesKirim = false;
+        setHasil('Gagal mencatat: ' + (err && err.message ? err.message : err));
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', inisialisasi);
+    window.addEventListener('beforeunload', hentikanKamera);
+  </script>
+</body>
+</html>
